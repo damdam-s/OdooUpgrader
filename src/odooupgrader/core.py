@@ -7,6 +7,9 @@ import zipfile
 import logging
 from typing import Optional, List
 
+import psycopg2
+from psycopg2 import OperationalError
+
 import requests
 from packaging import version
 from rich.console import Console
@@ -20,12 +23,23 @@ class OdooUpgrader:
     VALID_VERSIONS = ["10.0", "11.0", "12.0", "13.0", "14.0", "15.0", "16.0", "17.0", "18.0"]
 
     def __init__(self, source: str, target_version: str, extra_addons: Optional[str] = None, verbose: bool = False,
-                 postgres_version: str = "13"):
+                 postgres_version: str = "13",
+                 db_host: str = "localhost",
+                 db_port: int = 5432,
+                 db_user: str = "odoo",
+                 db_password: str = "odoo",
+                 db_name: str = "odoo"
+                 ):
         self.source = source
         self.target_version = target_version
         self.extra_addons = extra_addons
         self.verbose = verbose
         self.postgres_version = postgres_version
+        self.db_host = db_host
+        self.db_port = db_port
+        self.db_user = db_user
+        self.db_password = db_password
+        self.db_name = db_name
         self.cwd = os.getcwd()
         self.source_dir = os.path.join(self.cwd, 'source')
         self.output_dir = os.path.join(self.cwd, 'output')
@@ -76,6 +90,27 @@ class OdooUpgrader:
                 msg = f"Warning: Could not remove {path}: {e}"
                 console.print(f"[yellow]{msg}[/yellow]")
                 logger.warning(msg)
+
+    def connect_to_external_db(self):
+        """Check if external database is reachable."""
+        console.print("[blue]Checking external database connectivity...[/blue]")
+        logger.info(f"Checking connectivity to DB at {self.db_host}:{self.db_port}")
+        try:
+            conn = psycopg2.connect(
+                dbname=self.db_name,
+                user=self.db_user,
+                password=self.db_password,
+                host=self.db_host,
+                port=self.db_port,
+                connect_timeout=10
+            )
+            conn.close()
+            console.print("[green]Successfully connected to the external database.[/green]")
+            logger.info("Successfully connected to the external database.")
+        except OperationalError as e:
+            console.print(f"[bold red]Error:[/bold red] Could not connect to the database: {e}")
+            logger.error(f"Database connection failed: {e}")
+            sys.exit(1)
 
     def validate_source_accessibility(self):
         """Checks if source file or URL is valid using Requests."""
@@ -282,14 +317,7 @@ class OdooUpgrader:
         if not self.extra_addons or not os.path.exists(self.custom_addons_dir):
             return ""
 
-        modules = []
-        for item in os.listdir(self.custom_addons_dir):
-            item_path = os.path.join(self.custom_addons_dir, item)
-            if os.path.isdir(item_path):
-                if (os.path.exists(os.path.join(item_path, '__manifest__.py')) or
-                        os.path.exists(os.path.join(item_path, '__openerp__.py'))):
-                    modules.append(item)
-
+        modules = subprocess.check_output(["manifestoo", "-d", "odoo/addons", "list"]).decode("utf-8").splitlines()
         if modules:
             return "," + ",".join(modules)
         return ""
@@ -487,7 +515,44 @@ USER odoo
         with open("Dockerfile", "w", newline='\n') as f:
             f.write(dockerfile_content.strip())
 
-        compose_content = f"""
+        # TODO: use exising db host if provided instead of DB container
+        if self.db_host and self.db_port and self.db_user and self.db_password and self.db_name:
+            compose_content = f"""
+services:
+  odoo-openupgrade:
+    image: odoo-openupgrade
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: odoo-openupgrade
+    platform: linux/arm64  # Pour macOS Silicon
+    environment:
+      - HOST=host.docker.internal  # Pointe vers PostgreSQL local
+      - POSTGRES_USER={self.db_user}
+      - POSTGRES_PASSWORD={self.db_password}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # Nécessaire pour macOS
+    volumes:
+      - ./output/filestore:/var/lib/odoo/filestore/{self.db_name}
+      - ./output:/var/log/odoo
+    restart: "no"
+    entrypoint: /entrypoint.sh
+    command: >
+      odoo -d {self.db_name}
+      --db_host=host.docker.internal
+      --db_port={self.db_port}
+      --db_user={self.db_user}
+      --db_password={self.db_password}
+      --upgrade-path=/mnt/extra-addons/openupgrade_scripts/scripts
+      --addons-path=/mnt/extra-addons{extra_addons_path_arg}
+      --update all
+      --stop-after-init
+      --load=base,web,openupgrade_framework{custom_modules_load}
+      --log-level=info
+      --logfile=/var/log/odoo/odoo.log
+"""
+        else:
+            compose_content = f"""
 services:
   odoo-openupgrade:
     image: odoo-openupgrade
@@ -641,7 +706,11 @@ networks:
                 console.print(f"[bold red]Invalid version. Supported: {self.VALID_VERSIONS}[/bold red]")
                 sys.exit(1)
 
-            self.validate_source_accessibility()
+            if self.db_host and self.db_port and self.db_user and self.db_password and self.db_name:
+                # try to connect to external DB
+                self.connect_to_external_db()
+            else:
+                self.validate_source_accessibility()
             self.prepare_environment()
             self.process_extra_addons()
 

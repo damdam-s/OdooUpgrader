@@ -1,3 +1,5 @@
+from email.policy import default
+
 import click
 import logging
 from rich.logging import RichHandler
@@ -36,7 +38,7 @@ logging.basicConfig(
 )
 @click.option(
     "--postgres-version",
-    default="13",
+    default="15",
     help="PostgreSQL version for the database container (default: 13)"
 )
 @click.option(
@@ -44,7 +46,32 @@ logging.basicConfig(
     type=click.Path(),
     help="Path to log file"
 )
-def main(source, version, extra_addons, verbose, postgres_version, log_file):
+@click.option(
+    "--db-host",
+    default="localhost",
+    help="Database host (default: localhost)"
+)
+@click.option(
+    "--db-port",
+    default="5432",
+    help="Database port (default: 5432)"
+)
+@click.option(
+    "--db-user",
+    default="odoo",
+    help="Database user (default: odoo)"
+)
+@click.option(
+    "--db-password",
+    default="odoo",
+    help="Database password (default: odoo)"
+)
+@click.option(
+    "--db-name",
+    default="odoo",
+    help="Database name (default: odoo)"
+)
+def main(source, version, extra_addons, verbose, postgres_version, log_file, db_host, db_port, db_user, db_password, db_name):
     """
     Odoo Database Upgrade Tool.
 
@@ -65,7 +92,12 @@ def main(source, version, extra_addons, verbose, postgres_version, log_file):
         target_version=version,
         extra_addons=extra_addons,
         verbose=verbose,
-        postgres_version=postgres_version
+        postgres_version=postgres_version,
+        db_host=db_host,
+        db_port=db_port,
+        db_user=db_user,
+        db_password=db_password,
+        db_name=db_name
     )
     upgrader.run()
 
